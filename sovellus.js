@@ -1,0 +1,416 @@
+// =====================================================================
+//  Etälaukaisin – web-sovellus
+//  Kartta (MML maastokartta), laitteen ja oman GPS-sijainnin näyttö,
+//  laukaisu netin (MQTT) tai tekstiviestin kautta.
+// =====================================================================
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------
+//  Asetukset (localStorage)
+// ---------------------------------------------------------------------
+const OLETUS = {
+  numero: '', pin: '', mmlAvain: '',
+  mqttOsoite: '', mqttKayttaja: '', mqttSalasana: '', laiteId: 'liina1',
+  kanava: 'netti', karttataso: 0,
+  laite: null,         // viimeisin tunnettu laitteen tila {lat, lon, ...}
+};
+
+function lueAsetukset() {
+  try { return { ...OLETUS, ...JSON.parse(localStorage.getItem('etalaukaisin') || '{}') }; }
+  catch { return { ...OLETUS }; }
+}
+function tallennaAsetukset() {
+  try { localStorage.setItem('etalaukaisin', JSON.stringify(as)); } catch { /* yksityinen tila */ }
+}
+const as = lueAsetukset();
+
+// ---------------------------------------------------------------------
+//  Ilmoitukset ja vastaukset
+// ---------------------------------------------------------------------
+let ilmoitusAjastin;
+function ilmoita(teksti) {
+  const el = $('ilmoitus');
+  el.textContent = teksti;
+  el.classList.add('nakyy');
+  clearTimeout(ilmoitusAjastin);
+  ilmoitusAjastin = setTimeout(() => el.classList.remove('nakyy'), 3500);
+}
+function vastaus(teksti, laji = '') {
+  const el = $('vastaus');
+  el.textContent = teksti;
+  el.className = 'vastaus ' + laji;
+}
+
+// ---------------------------------------------------------------------
+//  Kartta
+// ---------------------------------------------------------------------
+const kartta = L.map('kartta', { zoomControl: false, attributionControl: true })
+  .setView([64.5, 26.0], 5);
+
+const MML_ATTR = '&copy; <a href="https://www.maanmittauslaitos.fi/" target="_blank">Maanmittauslaitos</a>';
+const TASOT = [
+  { nimi: 'Maastokartta', mml: 'maastokartta', tiedosto: 'png' },
+  { nimi: 'Ilmakuva', mml: 'ortokuva', tiedosto: 'jpg' },
+  { nimi: 'Taustakartta', mml: 'taustakartta', tiedosto: 'png' },
+];
+
+let pohjataso;
+function asetaPohjataso() {
+  if (pohjataso) kartta.removeLayer(pohjataso);
+  const t = TASOT[as.karttataso % TASOT.length];
+  if (as.mmlAvain) {
+    const url = `https://avoin-karttakuva.maanmittauslaitos.fi/avoin/wmts/1.0.0/${t.mml}/default/WGS84_Pseudo-Mercator/{z}/{y}/{x}.${t.tiedosto}?api-key=${encodeURIComponent(as.mmlAvain)}`;
+    pohjataso = L.tileLayer(url, { maxZoom: 19, maxNativeZoom: 16, attribution: MML_ATTR });
+  } else {
+    pohjataso = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; OpenStreetMap',
+    });
+  }
+  pohjataso.addTo(kartta);
+  return as.mmlAvain ? t.nimi : 'OpenStreetMap (lisää MML-avain asetuksista)';
+}
+asetaPohjataso();
+
+const laiteKuvake = L.divIcon({
+  className: '', iconSize: [34, 34], iconAnchor: [17, 17],
+  html: '<div class="merkki-laite"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v14M5 12a7 7 0 0 0 14 0M8 6h8"/></svg></div>',
+});
+const omaKuvake = L.divIcon({ className: '', iconSize: [18, 18], iconAnchor: [9, 9], html: '<div class="merkki-oma"></div>' });
+
+let laiteMerkki = null, omaMerkki = null, omaTarkkuus = null, valiViiva = null;
+let omaSijainti = null;
+let ensimmainenKohdistus = true;
+
+function piirraLaite() {
+  const l = as.laite;
+  if (!l || l.lat == null) return;
+  const p = [l.lat, l.lon];
+  if (!laiteMerkki) {
+    laiteMerkki = L.marker(p, { icon: laiteKuvake, zIndexOffset: 1000 }).addTo(kartta);
+    laiteMerkki.on('click', () => {
+      laiteMerkki.bindPopup(laitePopup()).openPopup();
+    });
+  } else laiteMerkki.setLatLng(p);
+  paivitaEtaisyys();
+}
+
+function laitePopup() {
+  const l = as.laite;
+  const aika = l.gpsAika ? ' · ' + suhteellinenAika(l.gpsAika) : '';
+  const nav = `https://www.google.com/maps/dir/?api=1&destination=${l.lat},${l.lon}`;
+  return `<b>Laite</b>${aika}<br>${l.lat.toFixed(5)}, ${l.lon.toFixed(5)}<br>` +
+    `<a href="${nav}" target="_blank" rel="noopener">Navigoi tänne →</a>`;
+}
+
+function paivitaEtaisyys() {
+  const l = as.laite;
+  if (!l || l.lat == null || !omaSijainti) { $('tEtaisyys').textContent = '–'; return; }
+  const m = kartta.distance(omaSijainti, [l.lat, l.lon]);
+  $('tEtaisyys').textContent = m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0).replace('.', ',')} km`;
+  const viiva = [omaSijainti, [l.lat, l.lon]];
+  if (!valiViiva) valiViiva = L.polyline(viiva, { color: '#e5484d', weight: 2, dashArray: '6 6', opacity: .8 }).addTo(kartta);
+  else valiViiva.setLatLngs(viiva);
+}
+
+function kohdistaLaitteeseen() {
+  const l = as.laite;
+  if (!l || l.lat == null) { ilmoita('Laitteen sijaintia ei vielä tiedetä. Paina "Hae sijainti".'); return false; }
+  kartta.setView([l.lat, l.lon], Math.max(kartta.getZoom(), 14));
+  return true;
+}
+
+// Oma sijainti puhelimen GPS:stä
+function aloitaOmaSijainti() {
+  if (!('geolocation' in navigator)) return;
+  navigator.geolocation.watchPosition((pos) => {
+    omaSijainti = [pos.coords.latitude, pos.coords.longitude];
+    if (!omaMerkki) {
+      omaTarkkuus = L.circle(omaSijainti, { radius: pos.coords.accuracy, color: '#3d8bfd', weight: 1, fillOpacity: .12 }).addTo(kartta);
+      omaMerkki = L.marker(omaSijainti, { icon: omaKuvake }).addTo(kartta);
+    } else {
+      omaMerkki.setLatLng(omaSijainti);
+      omaTarkkuus.setLatLng(omaSijainti).setRadius(pos.coords.accuracy);
+    }
+    if (ensimmainenKohdistus && !(as.laite && as.laite.lat != null)) {
+      kartta.setView(omaSijainti, 14);
+    }
+    ensimmainenKohdistus = false;
+    paivitaEtaisyys();
+  }, (err) => {
+    if (err.code === err.PERMISSION_DENIED) ilmoita('Salli sijainti selaimen asetuksista, niin näet oman paikkasi.');
+  }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+}
+
+$('naytaLaite').onclick = kohdistaLaitteeseen;
+$('naytaOma').onclick = () => {
+  if (omaSijainti) kartta.setView(omaSijainti, Math.max(kartta.getZoom(), 14));
+  else ilmoita('Omaa sijaintia haetaan…');
+};
+$('karttatasoNappi').onclick = () => {
+  as.karttataso = (as.karttataso + 1) % TASOT.length;
+  tallennaAsetukset();
+  ilmoita(asetaPohjataso());
+};
+
+// Alapaneelin korkeus karttanappien sijoittelua varten
+new ResizeObserver(([e]) => {
+  document.documentElement.style.setProperty('--alapaneeli', e.target.offsetHeight + 'px');
+}).observe($('alapaneeli'));
+
+// ---------------------------------------------------------------------
+//  Laitteen tila
+// ---------------------------------------------------------------------
+function suhteellinenAika(iso) {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (isNaN(s)) return '';
+  if (s < 60) return 'juuri nyt';
+  if (s < 3600) return `${Math.round(s / 60)} min sitten`;
+  if (s < 86400) return `${Math.round(s / 3600)} h sitten`;
+  return new Date(iso).toLocaleDateString('fi-FI');
+}
+
+function naytaTila() {
+  const l = as.laite || {};
+  const ank = $('tAnkkuri');
+  if (l.ankkuri == null) { ank.textContent = '–'; ank.className = ''; }
+  else { ank.textContent = l.ankkuri ? 'Paikallaan' : 'IRTI'; ank.className = l.ankkuri ? 'hyva' : 'huono'; }
+  const akku = $('tAkku');
+  if (l.akku == null) { akku.textContent = '–'; akku.className = ''; }
+  else {
+    akku.textContent = `${l.akku} %${l.lataus ? ' ⚡' : ''}`;
+    akku.className = l.akku < 20 ? 'huono' : '';
+  }
+  piirraLaite();
+}
+
+function kasitteleTila(data) {
+  as.laite = { ...(as.laite || {}), ...data, vastaanotettu: new Date().toISOString() };
+  tallennaAsetukset();
+  naytaTila();
+  paivitaYhteysTeksti();
+}
+
+// Tekstiviestin linkki voi avata sovelluksen muodossa  #p=60.12345,24.12345
+function lueSijaintiOsoitteesta() {
+  const m = location.hash.match(/p=(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (!m) return;
+  kasitteleTila({ lat: parseFloat(m[1]), lon: parseFloat(m[2]), gpsAika: new Date().toISOString() });
+  history.replaceState(null, '', location.pathname + location.search);
+  kohdistaLaitteeseen();
+  ilmoita('Laitteen sijainti päivitetty tekstiviestistä.');
+}
+
+// ---------------------------------------------------------------------
+//  MQTT-yhteys
+// ---------------------------------------------------------------------
+let mqttAsiakas = null;
+let laiteVerkossa = null;     // true / false / null (ei tiedossa)
+let odottava = null;          // { komento, ajastin }
+
+const aihe = (osa) => `vetoliina/${as.laiteId}/${osa}`;
+
+function asetaYhteys(valo, teksti) {
+  $('yhteysValo').className = 'valo ' + valo;
+  $('yhteysTeksti').textContent = teksti;
+}
+
+function paivitaYhteysTeksti() {
+  if (as.kanava === 'sms') {
+    asetaYhteys(as.numero ? 'ok' : 'virhe', as.numero ? `Tekstiviesti · ${as.numero}` : 'Aseta laitteen numero');
+    return;
+  }
+  if (!mqttAsiakas) { asetaYhteys('virhe', 'Nettiyhteyttä ei ole asetettu'); return; }
+  if (!mqttAsiakas.connected) { asetaYhteys('odottaa', 'Yhdistetään palvelimeen…'); return; }
+  const paiv = as.laite?.aika ? ' · ' + suhteellinenAika(as.laite.aika) : '';
+  if (laiteVerkossa === 'gps') asetaYhteys('odottaa', 'Laite hakee GPS-sijaintia…');
+  else if (laiteVerkossa === true) asetaYhteys('ok', 'Laite verkossa' + paiv);
+  else if (laiteVerkossa === false) asetaYhteys('virhe', 'Laite ei ole verkossa' + paiv);
+  else asetaYhteys('odottaa', 'Odotetaan laitetta…');
+}
+setInterval(paivitaYhteysTeksti, 30000);
+
+function yhdistaMqtt() {
+  if (mqttAsiakas) { mqttAsiakas.end(true); mqttAsiakas = null; }
+  laiteVerkossa = null;
+  if (!as.mqttOsoite) { paivitaYhteysTeksti(); return; }
+
+  const osoite = as.mqttOsoite.includes('://') ? as.mqttOsoite : `wss://${as.mqttOsoite}:8884/mqtt`;
+  mqttAsiakas = mqtt.connect(osoite, {
+    username: as.mqttKayttaja || undefined,
+    password: as.mqttSalasana || undefined,
+    clientId: 'web-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 4000,
+    connectTimeout: 15000,
+    clean: true,
+  });
+  paivitaYhteysTeksti();
+
+  mqttAsiakas.on('connect', () => {
+    mqttAsiakas.subscribe([aihe('tila'), aihe('vastaus'), aihe('yhteys')], { qos: 1 });
+    paivitaYhteysTeksti();
+  });
+  mqttAsiakas.on('reconnect', paivitaYhteysTeksti);
+  mqttAsiakas.on('offline', paivitaYhteysTeksti);
+  mqttAsiakas.on('error', (e) => {
+    asetaYhteys('virhe', /auth|Not authorized/i.test(e.message) ? 'Väärä käyttäjä tai salasana' : 'Palvelinvirhe');
+  });
+  mqttAsiakas.on('message', (topic, payload) => {
+    const teksti = payload.toString();
+    if (topic === aihe('yhteys')) {
+      laiteVerkossa = teksti === 'gps' ? 'gps' : teksti === 'online';
+      paivitaYhteysTeksti();
+    } else if (topic === aihe('tila')) {
+      try { kasitteleTila(JSON.parse(teksti)); } catch { /* rikkinäinen viesti */ }
+    } else if (topic === aihe('vastaus')) {
+      let v; try { v = JSON.parse(teksti); } catch { v = { teksti }; }
+      if (odottava) { clearTimeout(odottava.ajastin); odottava = null; }
+      const virhe = /VIRHE|Väärä|ei saatu|EI havaita|ei ollut/i.test(v.teksti || '');
+      vastaus(v.teksti, virhe ? 'virhe' : 'ok');
+      if (v.komento === 'SIJAINTI' && !virhe) setTimeout(kohdistaLaitteeseen, 300);
+      if (navigator.vibrate) navigator.vibrate(virhe ? [200, 100, 200] : 120);
+    }
+  });
+}
+
+// ---------------------------------------------------------------------
+//  Komentojen lähetys
+// ---------------------------------------------------------------------
+function lahetaSms(komento) {
+  if (!as.numero) { avaaAsetukset(); ilmoita('Aseta ensin laitteen puhelinnumero.'); return false; }
+  // "?&body=" toimii sekä iPhonessa että Androidissa
+  location.href = `sms:${as.numero.replace(/\s/g, '')}?&body=${encodeURIComponent(komento)}`;
+  vastaus('Viesti avattu viestisovellukseen – paina Lähetä. Laite vastaa tekstiviestillä.');
+  return true;
+}
+
+function lahetaNetti(komento) {
+  if (!mqttAsiakas || !mqttAsiakas.connected) {
+    vastaus('Ei nettiyhteyttä. Vaihda Tekstiviesti-tilaan.', 'virhe');
+    return false;
+  }
+  const odotusS = komento === 'SIJAINTI' ? 240 : 45;
+  mqttAsiakas.publish(aihe('komento'), komento, { qos: 1 });
+  if (odottava) clearTimeout(odottava.ajastin);
+  const nimi = komento.split(' ')[0];
+  odottava = {
+    komento: nimi,
+    ajastin: setTimeout(() => {
+      odottava = null;
+      vastaus('Laite ei vastannut. Kokeile tekstiviestillä.', 'virhe');
+    }, odotusS * 1000),
+  };
+  vastaus(nimi === 'SIJAINTI' ? 'Laite hakee GPS-sijaintia (enintään 2 min)…' : 'Lähetetty, odotetaan kuittausta…');
+  return true;
+}
+
+function laheta(komento) {
+  return as.kanava === 'sms' ? lahetaSms(komento) : lahetaNetti(komento);
+}
+
+$('paivitaSijainti').onclick = () => laheta('SIJAINTI');
+$('paivitaTila').onclick = () => laheta('TILA');
+$('lukitse').onclick = () => {
+  if (confirm('Lukitse salpa? Laita ankkuri paikalleen ensin.')) laheta('LUKITSE');
+};
+
+function asetaKanava(k) {
+  as.kanava = k;
+  tallennaAsetukset();
+  $('kanavaNetti').setAttribute('aria-pressed', k === 'netti');
+  $('kanavaSms').setAttribute('aria-pressed', k === 'sms');
+  paivitaYhteysTeksti();
+}
+$('kanavaNetti').onclick = () => asetaKanava('netti');
+$('kanavaSms').onclick = () => asetaKanava('sms');
+
+// ---------------------------------------------------------------------
+//  Liu'uta laukaistaksesi
+// ---------------------------------------------------------------------
+(function liuku() {
+  const kisko = $('liuku'), nuppi = $('liukuNuppi'), tayte = $('liukuTayte'), teksti = $('liukuTeksti');
+  let alkuX = 0, siirto = 0, vetaa = false;
+  const maksimi = () => kisko.clientWidth - nuppi.offsetWidth - 8;
+
+  function aseta(x) {
+    siirto = Math.max(0, Math.min(x, maksimi()));
+    nuppi.style.left = (4 + siirto) + 'px';
+    tayte.style.width = (siirto + nuppi.offsetWidth / 2 + 4) + 'px';
+    kisko.setAttribute('aria-valuenow', Math.round(siirto / maksimi() * 100));
+    if (siirto === 0) tayte.style.width = '0';
+  }
+  function palauta() {
+    kisko.classList.add('palaa');
+    aseta(0);
+    setTimeout(() => kisko.classList.remove('palaa'), 260);
+  }
+  function valmisLaukaisuun() {
+    if (!as.pin) { avaaAsetukset(); ilmoita('Aseta ensin laukaisukoodi.'); return false; }
+    return true;
+  }
+  function laukaise() {
+    if (!valmisLaukaisuun()) return;
+    if (navigator.vibrate) navigator.vibrate(60);
+    if (!laheta(`LAUKAISE ${as.pin}`)) return;
+    teksti.textContent = as.kanava === 'sms' ? 'VIESTI AVATTU' : 'LÄHETETTY';
+    setTimeout(() => { teksti.textContent = "LIU'UTA → LAUKAISE"; }, 2500);
+  }
+
+  nuppi.addEventListener('pointerdown', (e) => {
+    vetaa = true; alkuX = e.clientX - siirto;
+    nuppi.setPointerCapture(e.pointerId);
+  });
+  nuppi.addEventListener('pointermove', (e) => { if (vetaa) aseta(e.clientX - alkuX); });
+  const lopeta = () => {
+    if (!vetaa) return;
+    vetaa = false;
+    if (siirto >= maksimi() * 0.92) laukaise();
+    palauta();
+  };
+  nuppi.addEventListener('pointerup', lopeta);
+  nuppi.addEventListener('pointercancel', lopeta);
+  // Näppäimistö: Enter kahdesti peräkkäin
+  let viimeEnter = 0;
+  kisko.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    if (Date.now() - viimeEnter < 1500) { laukaise(); viimeEnter = 0; }
+    else { viimeEnter = Date.now(); ilmoita('Paina Enter uudelleen laukaistaksesi.'); }
+  });
+})();
+
+// ---------------------------------------------------------------------
+//  Asetusikkuna
+// ---------------------------------------------------------------------
+const KENTAT = ['numero', 'pin', 'mmlAvain', 'mqttOsoite', 'mqttKayttaja', 'mqttSalasana', 'laiteId'];
+
+function avaaAsetukset() {
+  const f = $('asetusLomake');
+  KENTAT.forEach((k) => { f.elements[k].value = as[k] || ''; });
+  $('asetukset').showModal();
+}
+$('asetuksetNappi').onclick = avaaAsetukset;
+$('asetukset').addEventListener('close', () => {
+  if ($('asetukset').returnValue !== 'tallenna') return;
+  const f = $('asetusLomake');
+  const vanha = { ...as };
+  KENTAT.forEach((k) => { as[k] = f.elements[k].value.trim(); });
+  if (!as.laiteId) as.laiteId = 'liina1';
+  tallennaAsetukset();
+  if (vanha.mmlAvain !== as.mmlAvain) asetaPohjataso();
+  if (['mqttOsoite', 'mqttKayttaja', 'mqttSalasana', 'laiteId'].some((k) => vanha[k] !== as[k])) yhdistaMqtt();
+  paivitaYhteysTeksti();
+  ilmoita('Asetukset tallennettu.');
+});
+
+// ---------------------------------------------------------------------
+//  Käynnistys
+// ---------------------------------------------------------------------
+asetaKanava(as.kanava);
+naytaTila();
+if (as.laite && as.laite.lat != null) kartta.setView([as.laite.lat, as.laite.lon], 14);
+lueSijaintiOsoitteesta();
+window.addEventListener('hashchange', lueSijaintiOsoitteesta);
+aloitaOmaSijainti();
+yhdistaMqtt();
+if (!as.numero && !as.mqttOsoite) setTimeout(avaaAsetukset, 400);

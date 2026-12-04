@@ -1,0 +1,12 @@
+{
+  "name": "Etälaukaisin",
+  "short_name": "Laukaisin",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#14201a",
+  "theme_color": "#14201a",
+  "lang": "fi",
+  "icons": [
+    { "src": "ikoni.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
