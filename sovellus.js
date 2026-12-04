@@ -17,12 +17,21 @@ const OLETUS = {
   laite: null,         // viimeisin tunnettu laitteen tila {lat, lon, ...}
 };
 
+// Demotila: osoitteen perään ?demo. Simuloitu laite, mitään ei lähetetä.
+const DEMO = new URLSearchParams(location.search).has('demo');
+const AVAIN = DEMO ? 'etalaukaisin-demo' : 'etalaukaisin';
+const DEMO_OLETUS = {
+  numero: '+358 40 000 0000', pin: '1234', laiteId: 'demo',
+  laite: { lat: 62.2426, lon: 25.7473, akku: 86, lataus: false, signaali: 64, ankkuri: true, sat: 9 },
+};
+
 function lueAsetukset() {
-  try { return { ...OLETUS, ...JSON.parse(localStorage.getItem('etalaukaisin') || '{}') }; }
-  catch { return { ...OLETUS }; }
+  const pohja = DEMO ? { ...OLETUS, ...DEMO_OLETUS } : { ...OLETUS };
+  try { return { ...pohja, ...JSON.parse(localStorage.getItem(AVAIN) || '{}') }; }
+  catch { return pohja; }
 }
 function tallennaAsetukset() {
-  try { localStorage.setItem('etalaukaisin', JSON.stringify(as)); } catch { /* yksityinen tila */ }
+  try { localStorage.setItem(AVAIN, JSON.stringify(as)); } catch { /* yksityinen tila */ }
 }
 const as = lueAsetukset();
 
@@ -133,6 +142,12 @@ function aloitaOmaSijainti() {
       omaMerkki.setLatLng(omaSijainti);
       omaTarkkuus.setLatLng(omaSijainti).setRadius(pos.coords.accuracy);
     }
+    // Demo: siirretään simuloitu laite noin 400 m päähän käyttäjästä
+    if (DEMO && !as.demoSijoitettu) {
+      as.demoSijoitettu = true;
+      kasitteleTila({ lat: omaSijainti[0] + 0.0028, lon: omaSijainti[1] + 0.0045 });
+      kartta.fitBounds([omaSijainti, [as.laite.lat, as.laite.lon]], { padding: [60, 60] });
+    }
     if (ensimmainenKohdistus && !(as.laite && as.laite.lat != null)) {
       kartta.setView(omaSijainti, 14);
     }
@@ -215,6 +230,12 @@ function asetaYhteys(valo, teksti) {
   $('yhteysValo').className = 'valo ' + valo;
   $('yhteysTeksti').textContent = teksti;
 }
+if (DEMO) {
+  const m = document.createElement('b');
+  m.className = 'demo-merkki';
+  m.textContent = 'DEMO';
+  $('yhteysPilleri').insertBefore(m, $('yhteysValo'));
+}
 
 function paivitaYhteysTeksti() {
   if (as.kanava === 'sms') {
@@ -234,6 +255,12 @@ setInterval(paivitaYhteysTeksti, 30000);
 function yhdistaMqtt() {
   if (mqttAsiakas) { mqttAsiakas.end(true); mqttAsiakas = null; }
   laiteVerkossa = null;
+  if (DEMO) {
+    mqttAsiakas = { connected: true, end() {} };
+    laiteVerkossa = true;
+    kasitteleTila({ aika: new Date().toISOString() });
+    return;
+  }
   if (!as.mqttOsoite) { paivitaYhteysTeksti(); return; }
 
   const osoite = as.mqttOsoite.includes('://') ? as.mqttOsoite : `wss://${as.mqttOsoite}:8884/mqtt`;
@@ -265,13 +292,55 @@ function yhdistaMqtt() {
       try { kasitteleTila(JSON.parse(teksti)); } catch { /* rikkinäinen viesti */ }
     } else if (topic === aihe('vastaus')) {
       let v; try { v = JSON.parse(teksti); } catch { v = { teksti }; }
-      if (odottava) { clearTimeout(odottava.ajastin); odottava = null; }
-      const virhe = /VIRHE|Väärä|ei saatu|EI havaita|ei ollut/i.test(v.teksti || '');
-      vastaus(v.teksti, virhe ? 'virhe' : 'ok');
-      if (v.komento === 'SIJAINTI' && !virhe) setTimeout(kohdistaLaitteeseen, 300);
-      if (navigator.vibrate) navigator.vibrate(virhe ? [200, 100, 200] : 120);
+      kasitteleVastaus(v);
     }
   });
+}
+
+function kasitteleVastaus(v) {
+  if (odottava) { clearTimeout(odottava.ajastin); odottava = null; }
+  const virhe = /VIRHE|Väärä|ei saatu|EI havaita|ei ollut/i.test(v.teksti || '');
+  vastaus(v.teksti, virhe ? 'virhe' : 'ok');
+  if (v.komento === 'SIJAINTI' && !virhe) setTimeout(kohdistaLaitteeseen, 300);
+  if (navigator.vibrate) navigator.vibrate(virhe ? [200, 100, 200] : 120);
+}
+
+// ---------------------------------------------------------------------
+//  Demolaite: toimii kuten oikea laiteohjelmisto, mutta selaimessa
+// ---------------------------------------------------------------------
+function demoKomento(komento) {
+  const l = as.laite;
+  const k = komento.trim().toUpperCase();
+  const nimi = k.split(' ')[0];
+  const vastaa = (teksti, viive, muutos = {}) => setTimeout(() => {
+    kasitteleTila({ ...muutos, aika: new Date().toISOString() });
+    kasitteleVastaus({ komento: nimi, teksti });
+  }, viive);
+
+  if (nimi === 'LAUKAISE') {
+    if (k.slice(8).trim() !== as.pin) return vastaa('Väärä koodi.', 1200);
+    if (!l.ankkuri) return vastaa('Ankkuri ei ollut paikallaan. Salpa avattu varmuuden vuoksi.', 2000);
+    return vastaa(`OK, ankkuri irti (yritys 1). Akku ${l.akku} %`, 2500,
+      { ankkuri: false, akku: Math.max(5, l.akku - 1) });
+  }
+  if (nimi === 'LUKITSE') return vastaa('Lukittu. Ankkuri paikallaan.', 1800, { ankkuri: true });
+  if (nimi === 'TILA') {
+    return vastaa(`Akku ${l.akku} % (3,9${l.akku % 10} V). Signaali ${l.signaali} %. ` +
+      `Ankkuri ${l.ankkuri ? 'paikallaan' : 'IRTI'}`, 1500);
+  }
+  if (nimi === 'SIJAINTI') {
+    laiteVerkossa = 'gps';
+    paivitaYhteysTeksti();
+    // Laite "liikkuu" hieman, jotta päivitys näkyy kartalla
+    const lat = l.lat + (Math.random() - 0.5) * 0.002;
+    const lon = l.lon + (Math.random() - 0.5) * 0.004;
+    return setTimeout(() => {
+      laiteVerkossa = true;
+      kasitteleTila({ lat, lon, sat: 8, gpsAika: new Date().toISOString(), aika: new Date().toISOString() });
+      kasitteleVastaus({ komento: 'SIJAINTI', teksti: `Sijainti (6 s, 8 sat): ${lat.toFixed(6)}, ${lon.toFixed(6)}` });
+    }, 6000);
+  }
+  return vastaa('Tuntematon komento. Kirjoita APUA.', 1000);
 }
 
 // ---------------------------------------------------------------------
@@ -279,6 +348,12 @@ function yhdistaMqtt() {
 // ---------------------------------------------------------------------
 function lahetaSms(komento) {
   if (!as.numero) { avaaAsetukset(); ilmoita('Aseta ensin laitteen puhelinnumero.'); return false; }
+  if (DEMO) {
+    ilmoita(`Demo: oikeasti avautuisi viesti "${komento}"`);
+    vastaus('Odotetaan laitteen tekstiviestiä…');
+    demoKomento(komento);
+    return true;
+  }
   // "?&body=" toimii sekä iPhonessa että Androidissa
   location.href = `sms:${as.numero.replace(/\s/g, '')}?&body=${encodeURIComponent(komento)}`;
   vastaus('Viesti avattu viestisovellukseen – paina Lähetä. Laite vastaa tekstiviestillä.');
@@ -291,7 +366,8 @@ function lahetaNetti(komento) {
     return false;
   }
   const odotusS = komento === 'SIJAINTI' ? 240 : 45;
-  mqttAsiakas.publish(aihe('komento'), komento, { qos: 1 });
+  if (DEMO) demoKomento(komento);
+  else mqttAsiakas.publish(aihe('komento'), komento, { qos: 1 });
   if (odottava) clearTimeout(odottava.ajastin);
   const nimi = komento.split(' ')[0];
   odottava = {
@@ -384,6 +460,10 @@ $('kanavaSms').onclick = () => asetaKanava('sms');
 // ---------------------------------------------------------------------
 const KENTAT = ['numero', 'pin', 'mmlAvain', 'mqttOsoite', 'mqttKayttaja', 'mqttSalasana', 'laiteId'];
 
+if (DEMO) {
+  $('demoRivi').innerHTML = 'Olet demotilassa (laukaisukoodi 1234). <a href="./">Poistu demosta</a>';
+}
+
 function avaaAsetukset() {
   const f = $('asetusLomake');
   KENTAT.forEach((k) => { f.elements[k].value = as[k] || ''; });
@@ -413,4 +493,5 @@ lueSijaintiOsoitteesta();
 window.addEventListener('hashchange', lueSijaintiOsoitteesta);
 aloitaOmaSijainti();
 yhdistaMqtt();
-if (!as.numero && !as.mqttOsoite) setTimeout(avaaAsetukset, 400);
+if (DEMO) ilmoita('Demotila: laite on simuloitu. Laukaisukoodi 1234.');
+else if (!as.numero && !as.mqttOsoite) setTimeout(avaaAsetukset, 400);
