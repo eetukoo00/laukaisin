@@ -17,6 +17,10 @@ const OLETUS = {
   laite: null,         // viimeisin tunnettu laitteen tila {lat, lon, ...}
 };
 
+// MML:n avoimen rajapinnan avain. Käytetään, jos asetuksiin ei ole syötetty omaa.
+const MML_OLETUSAVAIN = 'f440b8d3-c050-4c6a-af63-9fba81d15545';
+const mmlAvain = () => as.mmlAvain || MML_OLETUSAVAIN;
+
 // Demotila: osoitteen perään ?demo. Simuloitu laite, mitään ei lähetetä.
 const DEMO = new URLSearchParams(location.search).has('demo');
 const AVAIN = DEMO ? 'etalaukaisin-demo' : 'etalaukaisin';
@@ -69,8 +73,8 @@ let pohjataso;
 function asetaPohjataso() {
   if (pohjataso) kartta.removeLayer(pohjataso);
   const t = TASOT[as.karttataso % TASOT.length];
-  if (as.mmlAvain) {
-    const url = `https://avoin-karttakuva.maanmittauslaitos.fi/avoin/wmts/1.0.0/${t.mml}/default/WGS84_Pseudo-Mercator/{z}/{y}/{x}.${t.tiedosto}?api-key=${encodeURIComponent(as.mmlAvain)}`;
+  if (mmlAvain()) {
+    const url = `https://avoin-karttakuva.maanmittauslaitos.fi/avoin/wmts/1.0.0/${t.mml}/default/WGS84_Pseudo-Mercator/{z}/{y}/{x}.${t.tiedosto}?api-key=${encodeURIComponent(mmlAvain())}`;
     pohjataso = L.tileLayer(url, { maxZoom: 19, maxNativeZoom: 16, attribution: MML_ATTR });
   } else {
     pohjataso = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -78,7 +82,7 @@ function asetaPohjataso() {
     });
   }
   pohjataso.addTo(kartta);
-  return as.mmlAvain ? t.nimi : 'OpenStreetMap (lisää MML-avain asetuksista)';
+  return mmlAvain() ? t.nimi : 'OpenStreetMap (lisää MML-avain asetuksista)';
 }
 asetaPohjataso();
 
