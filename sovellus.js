@@ -205,6 +205,7 @@ function kasitteleTila(data) {
   tallennaAsetukset();
   naytaTila();
   paivitaYhteysTeksti();
+  paivitaDemoNappi();
 }
 
 // Tekstiviestin linkki voi avata sovelluksen muodossa  #p=60.12345,24.12345
@@ -235,7 +236,26 @@ if (DEMO) {
   m.className = 'demo-merkki';
   m.textContent = 'DEMO';
   $('yhteysPilleri').insertBefore(m, $('yhteysValo'));
+
+  // "Aloita alusta" -nappi: palauttaa demon alkutilaan (ankkuri paikallaan, alkuperäinen sijainti)
+  const n = document.createElement('button');
+  n.id = 'demoPalauta';
+  n.className = 'demo-palauta';
+  n.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Aloita demo alusta';
+  n.onclick = palautaDemo;
+  $('vastaus').after(n);
 }
+
+function palautaDemo() {
+  localStorage.removeItem(AVAIN);
+  location.reload();
+}
+
+function paivitaDemoNappi() {
+  const n = document.getElementById('demoPalauta');
+  if (n) n.classList.toggle('korosta', as.laite?.ankkuri === false);
+}
+paivitaDemoNappi();
 
 function paivitaYhteysTeksti() {
   if (as.kanava === 'sms') {
@@ -461,7 +481,8 @@ $('kanavaSms').onclick = () => asetaKanava('sms');
 const KENTAT = ['numero', 'pin', 'mmlAvain', 'mqttOsoite', 'mqttKayttaja', 'mqttSalasana', 'laiteId'];
 
 if (DEMO) {
-  $('demoRivi').innerHTML = 'Olet demotilassa (laukaisukoodi 1234). <a href="./">Poistu demosta</a>';
+  $('demoRivi').innerHTML = 'Olet demotilassa (laukaisukoodi 1234). <a href="#" id="demoAlusta">Aloita alusta</a> · <a href="./">Poistu demosta</a>';
+  $('demoAlusta').onclick = (e) => { e.preventDefault(); palautaDemo(); };
 }
 
 function avaaAsetukset() {
