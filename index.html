@@ -165,17 +165,6 @@
       <div class="tieto"><small>Etäisyys</small><b id="tEtaisyys">–</b></div>
     </div>
 
-    <div class="kanava" role="group" aria-label="Laukaisutapa">
-      <button id="kanavaNetti" aria-pressed="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
-        Netti
-      </button>
-      <button id="kanavaSms" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        Tekstiviesti
-      </button>
-    </div>
-
     <div class="liuku" id="liuku" role="slider" aria-label="Liu'uta oikealle laukaistaksesi" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
       <div class="liuku-tayte" id="liukuTayte"></div>
       <div class="liuku-teksti" id="liukuTeksti">LIU'UTA → LAUKAISE</div>
@@ -214,7 +203,7 @@
 
       <h3>Laite</h3>
       <div class="rivi">
-        <label>Laitteen puhelinnumero<input name="numero" type="tel" placeholder="+358401234567" autocomplete="off"></label>
+        <label>Laite-ID<input name="laiteId" placeholder="hukka" autocomplete="off" spellcheck="false"></label>
         <label>Laukaisukoodi<input name="pin" inputmode="numeric" placeholder="4821" autocomplete="off"></label>
       </div>
 
@@ -223,13 +212,10 @@
       <p>Maksuton avain: kirjaudu <a href="https://omatili.maanmittauslaitos.fi/" target="_blank" rel="noopener">MML:n OmaTiliin</a> ja luo API-avain. Jätä tyhjäksi, niin käytetään sovelluksen omaa avainta.</p>
 
       <h3>Nettiyhteys (MQTT)</h3>
-      <label>Palvelin<input name="mqttOsoite" placeholder="xxxx.s1.eu.hivemq.cloud" autocomplete="off" spellcheck="false"></label>
-      <div class="rivi">
-        <label>Käyttäjä<input name="mqttKayttaja" autocomplete="off" spellcheck="false"></label>
-        <label>Laite-ID<input name="laiteId" placeholder="liina1" autocomplete="off" spellcheck="false"></label>
-      </div>
+      <label>Palvelin<input name="mqttOsoite" placeholder="p8ada172.aka.eu-central-1.emqxsl.com" autocomplete="off" spellcheck="false"></label>
+      <label>Käyttäjä<input name="mqttKayttaja" placeholder="laukaisin-sovellus" autocomplete="off" spellcheck="false"></label>
       <label>Salasana<input name="mqttSalasana" type="password" autocomplete="off"></label>
-      <p>Samat tiedot kuin laitteen <code>config.h</code>:ssa. Selain käyttää porttia 8884 (wss).</p>
+      <p>Sovelluksen oma EMQX-tunnus (ei laitteen). Selain käyttää porttia 8084 (wss).</p>
     </div>
     <div class="dialogi-napit">
       <button value="peru" type="submit" formnovalidate>Peruuta</button>
@@ -239,7 +225,7 @@
 </dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
 <script src="sovellus.js"></script>
 </body>
 </html>
