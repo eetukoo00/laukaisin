@@ -321,6 +321,11 @@ function yhdistaMqtt() {
         akku: m.akku >= 0 ? m.akku : null, usb: !!m.usb, lataus: !!m.lataa,
         ankkuri: !!m.ankkuri, signaali: m.signaali, aika: new Date().toISOString(),
       });
+      if (odottava && odottava.komento === 'TILA') {     // TILA-komennon vastaus on itse tilaviesti
+        const akku = m.akku >= 0 ? `${m.akku} %` : (m.usb ? 'USB' : '–');
+        kasitteleVastaus({ komento: 'TILA', ok: true,
+          teksti: `Tila päivitetty: akku ${akku}, signaali ${m.signaali} %, ankkuri ${m.ankkuri ? 'paikallaan' : 'irti'}` });
+      }
     } else if (m.tyyppi === 'vastaus') {
       if (m.komento === 'SIJAINTI' && m.ok) {          // GPS-haku alkoi, laite katkaisee yhteyden hetkeksi
         laiteVerkossa = 'gps'; paivitaYhteysTeksti();
