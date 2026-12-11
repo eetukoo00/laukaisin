@@ -85,6 +85,12 @@
   .liuku.palaa .liuku-nuppi, .liuku.palaa .liuku-tayte { transition: all .25s; }
   .liuku.estetty { opacity: .45; }
 
+  .seuranta { display: grid; grid-template-columns: auto repeat(4, 1fr); align-items: center; gap: 4px; background: var(--tausta);
+    border: 1px solid var(--reuna); border-radius: 12px; padding: 4px; margin-top: 10px; }
+  .seuranta span { font-size: 13px; color: var(--himmea); padding: 0 6px 0 8px; }
+  .seuranta button { background: none; border-radius: 9px; padding: 9px 0; font-weight: 600; font-size: 14px; color: var(--himmea); }
+  .seuranta button[aria-pressed="true"] { background: var(--keltainen); color: #1a1405; }
+  .seuranta button:active { transform: scale(.97); }
   .toissijaiset { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
   .toissijaiset button { background: var(--tausta); border: 1px solid var(--reuna); border-radius: 12px; padding: 10px 4px;
     font-size: 14px; font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -171,6 +177,14 @@
       <div class="liuku-nuppi" id="liukuNuppi">
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </div>
+    </div>
+
+    <div class="seuranta" role="group" aria-label="Seuranta: laite hakee paikan itse">
+      <span>Seuranta</span>
+      <button data-seuranta="0" aria-pressed="true">Pois</button>
+      <button data-seuranta="10" aria-pressed="false">10 s</button>
+      <button data-seuranta="30" aria-pressed="false">30 s</button>
+      <button data-seuranta="60" aria-pressed="false">1 min</button>
     </div>
 
     <div class="toissijaiset">

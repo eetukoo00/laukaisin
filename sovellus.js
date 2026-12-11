@@ -15,6 +15,8 @@ const OLETUS = {
   mqttOsoite: 'p8ada172.aka.eu-central-1.emqxsl.com', mqttKayttaja: 'laukaisin-sovellus', mqttSalasana: '', laiteId: 'hukka',
   kanava: 'netti', karttataso: 0,
   laite: null,         // viimeisin tunnettu laitteen tila {lat, lon, ...}
+  reitti: [],          // laitteen kulkema reitti [[lat, lon, aika_ms], ...]
+  seurantaS: 0,        // laitteen ilmoittama seurantaväli (s), 0 = pois
 };
 
 // MML:n avoimen rajapinnan avain. Käytetään, jos asetuksiin ei ole syötetty omaa.
@@ -98,6 +100,20 @@ const omaKuvake = L.divIcon({ className: '', iconSize: [18, 18], iconAnchor: [9,
 
 let laiteMerkki = null, omaMerkki = null, omaTarkkuus = null, valiViiva = null;
 let omaSijainti = null;
+let reittiViiva = null;
+const REITTI_MAX = 500;
+
+function piirraReitti() {
+  const pisteet = (as.reitti || []).map((p) => [p[0], p[1]]);
+  if (!reittiViiva) reittiViiva = L.polyline(pisteet, { color: '#f2c14e', weight: 3, opacity: .9 }).addTo(kartta);
+  else reittiViiva.setLatLngs(pisteet);
+}
+function lisaaReittiin(lat, lon) {
+  if (!Array.isArray(as.reitti)) as.reitti = [];
+  as.reitti.push([lat, lon, Date.now()]);
+  if (as.reitti.length > REITTI_MAX) as.reitti.splice(0, as.reitti.length - REITTI_MAX);
+  piirraReitti();
+}
 let ensimmainenKohdistus = true;
 
 function piirraLaite() {
@@ -212,6 +228,8 @@ function kasitteleTila(data) {
   as.laite = { ...(as.laite || {}), ...data, vastaanotettu: new Date().toISOString() };
   tallennaAsetukset();
   naytaTila();
+naytaSeuranta(as.seurantaS);
+piirraReitti();
   paivitaYhteysTeksti();
   paivitaDemoNappi();
 }
@@ -317,6 +335,7 @@ function yhdistaMqtt() {
     if (m.tyyppi === 'tila') {
       if (!m.online) { laiteVerkossa = false; paivitaYhteysTeksti(); return; }
       if (laiteVerkossa !== 'gps') laiteVerkossa = true;
+      if (m.seuranta_s != null) naytaSeuranta(m.seuranta_s);
       kasitteleTila({
         akku: m.akku >= 0 ? m.akku : null, usb: !!m.usb, lataus: !!m.lataa,
         ankkuri: !!m.ankkuri, signaali: m.signaali, aika: new Date().toISOString(),
@@ -335,7 +354,13 @@ function yhdistaMqtt() {
       kasitteleVastaus({ komento: m.komento, teksti: m.viesti, ok: m.ok });
     } else if (m.tyyppi === 'sijainti') {
       laiteVerkossa = true;
+      lisaaReittiin(+m.lat, +m.lon);
       kasitteleTila({ lat: m.lat, lon: m.lon, gpsAika: new Date().toISOString(), aika: new Date().toISOString() });
+      if (m.seuranta) {                                   // seurannan automaattinen paikka: ei värinää eikä kohdistusta
+        const klo = new Date().toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        if (!odottava) vastaus(`Seuranta · paikka päivitetty klo ${klo}`, 'ok');
+        return;
+      }
       kasitteleVastaus({ komento: 'SIJAINTI', ok: true,
         teksti: `Sijainti (${m.hakuaika_s ?? '?'} s): ${(+m.lat).toFixed(5)}, ${(+m.lon).toFixed(5)}` });
     }
@@ -368,6 +393,10 @@ function demoKomento(komento) {
     return vastaa(`OK, ankkuri irti (yritys 1). Akku ${l.akku} %`, 2500,
       { ankkuri: false, akku: Math.max(5, l.akku - 1) });
   }
+  if (nimi === 'SEURANTA') {
+    const v = parseInt(k.slice(9), 10) || 0;
+    return vastaa(v ? `Seuranta ${v} s välein (demossa ei liikettä)` : 'Seuranta pois', 1200);
+  }
   if (nimi === 'LUKITSE') return vastaa('Lukittu. Ankkuri paikallaan.', 1800, { ankkuri: true });
   if (nimi === 'TILA') {
     return vastaa(`Akku ${l.akku} % (3,9${l.akku % 10} V). Signaali ${l.signaali} %. ` +
@@ -398,7 +427,8 @@ function lahetaNetti(komento) {
   }
   const odotusS = komento === 'SIJAINTI' ? 240 : 45;
   if (DEMO) demoKomento(komento);
-  else mqttAsiakas.publish(aihe('komento'), komento, { qos: 1 });
+  // Aikaleima: laite ei suorita yli minuutin vanhaa komentoa (esim. jonossa odottanutta laukaisua)
+  else mqttAsiakas.publish(aihe('komento'), `${komento} T=${Math.floor(Date.now() / 1000)}`, { qos: 1 });
   if (odottava) clearTimeout(odottava.ajastin);
   const nimi = komento.split(' ')[0];
   odottava = {
@@ -415,6 +445,20 @@ function lahetaNetti(komento) {
 function laheta(komento) {
   return lahetaNetti(komento);
 }
+
+function naytaSeuranta(s) {
+  as.seurantaS = +s || 0;
+  document.querySelectorAll('[data-seuranta]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(+b.dataset.seuranta === as.seurantaS)));
+}
+document.querySelectorAll('[data-seuranta]').forEach((b) => {
+  b.onclick = () => {
+    const s = +b.dataset.seuranta;
+    if (s === as.seurantaS) return;
+    if (s > 0 && !as.seurantaS) { as.reitti = []; piirraReitti(); }   // uusi seuranta, uusi reitti
+    if (laheta(`SEURANTA ${s}`)) naytaSeuranta(s);
+  };
+});
 
 $('paivitaSijainti').onclick = () => laheta('SIJAINTI');
 $('paivitaTila').onclick = () => laheta('TILA');
