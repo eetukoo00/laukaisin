@@ -28,7 +28,7 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 const AVAIN = DEMO ? 'etalaukaisin-demo' : 'etalaukaisin';
 const DEMO_OLETUS = {
   pin: '1234', laiteId: 'demo',
-  laite: { lat: 62.2426, lon: 25.7473, akku: 86, lataus: false, signaali: 64, ankkuri: true, sat: 9 },
+  laite: { lukko: 120, auki: 75, lat: 62.2426, lon: 25.7473, akku: 86, lataus: false, signaali: 64, ankkuri: true, sat: 9 },
 };
 
 function lueAsetukset() {
@@ -339,7 +339,9 @@ function yhdistaMqtt() {
       kasitteleTila({
         akku: m.akku >= 0 ? m.akku : null, usb: !!m.usb, lataus: !!m.lataa,
         ankkuri: !!m.ankkuri, signaali: m.signaali, aika: new Date().toISOString(),
+        lukko: m.lukko ?? null, auki: m.auki ?? null,
       });
+      latausTila(m.latausmoodi_s);
       if (odottava && odottava.komento === 'TILA') {     // TILA-komennon vastaus on itse tilaviesti
         const akku = m.akku >= 0 ? `${m.akku} %` : (m.usb ? 'USB' : '–');
         kasitteleVastaus({ komento: 'TILA', ok: true,
@@ -368,6 +370,7 @@ function yhdistaMqtt() {
 }
 
 function kasitteleVastaus(v) {
+  latausVastaus(v);
   if (odottava) { clearTimeout(odottava.ajastin); odottava = null; }
   const virhe = v.ok != null ? !v.ok : /VIRHE|Väärä|ei saatu|EI havaita|ei ollut/i.test(v.teksti || '');
   vastaus(v.teksti, virhe ? 'virhe' : 'ok');
@@ -378,6 +381,7 @@ function kasitteleVastaus(v) {
 // ---------------------------------------------------------------------
 //  Demolaite: toimii kuten oikea laiteohjelmisto, mutta selaimessa
 // ---------------------------------------------------------------------
+let demoLataus;
 function demoKomento(komento) {
   const l = as.laite;
   const k = komento.trim().toUpperCase();
@@ -397,6 +401,16 @@ function demoKomento(komento) {
     const v = parseInt(k.slice(9), 10) || 0;
     return vastaa(v ? `Seuranta ${v} s välein (demossa ei liikettä)` : 'Seuranta pois', 1200);
   }
+  if (nimi === 'LATAA') {
+    if (k.slice(5).trim() !== as.pin) return vastaa('Väärä koodi.', 800);
+    demoLataus = setTimeout(() => demoKomento('LUKITSE'), 31000);
+    return vastaa('Salpa auki 30 s. Paina ankkuri pohjaan.', 1000, { ankkuri: false });
+  }
+  if (nimi === 'KULMAT') {
+    const [, a, b] = k.split(' ');
+    return vastaa(`Tallennettu: lukko ${a}, auki ${b}`, 800, { lukko: +a, auki: +b });
+  }
+  if (nimi === 'LUKITSE') clearTimeout(demoLataus);
   if (nimi === 'LUKITSE') return vastaa('Lukittu. Ankkuri paikallaan.', 1800, { ankkuri: true });
   if (nimi === 'TILA') {
     return vastaa(`Akku ${l.akku} % (3,9${l.akku % 10} V). Signaali ${l.signaali} %. ` +
@@ -435,6 +449,7 @@ function lahetaNetti(komento) {
     komento: nimi,
     ajastin: setTimeout(() => {
       odottava = null;
+      if (latausVaihe === 'odottaa') latausNayta('alku', 'Laite ei vastannut. Tarkista salvan asento ennen kuin jatkat.', 'virhe');
       vastaus('Laite ei vastannut. Se voi olla katveessa tai sammuksissa – komento ei jää jonoon.', 'virhe');
     }, odotusS * 1000),
   };
@@ -464,6 +479,96 @@ $('paivitaSijainti').onclick = () => laheta('SIJAINTI');
 $('paivitaTila').onclick = () => laheta('TILA');
 $('lukitse').onclick = () => {
   if (confirm('Lukitse salpa? Laita ankkuri paikalleen ensin.')) laheta('LUKITSE');
+};
+
+// ---------------------------------------------------------------------
+//  Ankkurin lataus: salpa auki, laite lukitsee itse omalla ajastimellaan
+// ---------------------------------------------------------------------
+const LATAUS_S = 30;
+let latausVaihe = 'alku';        // alku | odottaa | auki | lukitaan
+let latausLoppu = 0, latausKello = null;
+let saadot = { lukko: null, auki: null };
+
+function latausNayta(vaihe, tulos = '', laji = '') {
+  latausVaihe = vaihe;
+  const auki = vaihe === 'auki' || vaihe === 'lukitaan';
+  $('latausAlku').hidden = auki;
+  $('latausAuki').hidden = !auki;
+  $('latausAvaa').disabled = vaihe === 'odottaa';
+  $('latausLukitse').disabled = vaihe === 'lukitaan';
+  $('saato').hidden = vaihe !== 'alku';
+  $('latausVaroitus').hidden = !(as.laite && as.laite.ankkuri);
+  $('latausTulos').textContent = tulos;
+  $('latausTulos').className = 'lataus-tulos ' + laji;
+  if (!auki) { clearInterval(latausKello); latausKello = null; }
+}
+function latausLaskuri(sekunnit) {
+  latausLoppu = Date.now() + sekunnit * 1000;
+  clearInterval(latausKello);
+  const paivita = () => {
+    const s = Math.ceil((latausLoppu - Date.now()) / 1000);
+    $('latausLuku').textContent = Math.max(0, s);
+    if (s <= 0 && latausVaihe === 'auki') {
+      latausNaytaLukitaan('Aika loppui, laite lukitsee salvan. Pidä ankkuri pohjassa…');
+    }
+    if (s < -20) latausNayta('alku', 'Laite ei vahvistanut lukitusta. Älä luota salpaan ennen kuin olet tarkistanut sen.', 'virhe');
+  };
+  latausKello = setInterval(paivita, 250);
+  paivita();
+}
+function latausNaytaLukitaan(teksti) { latausNayta('lukitaan', teksti); }
+
+function latausVastaus(v) {
+  if (v.komento === 'LATAA') {
+    const ok = v.ok != null ? v.ok : !/Väärä|kesken/i.test(v.teksti || '');
+    if (ok) { latausNayta('auki'); latausLaskuri(LATAUS_S); }
+    else latausNayta('alku', v.teksti, 'virhe');
+  } else if (v.komento === 'LUKITSE' && (latausVaihe === 'auki' || latausVaihe === 'lukitaan')) {
+    const ok = v.ok != null ? v.ok : true;
+    latausNayta('alku', ok ? 'Lukittu, ankkuri paikallaan. Päästä irti varovasti ja kelaa naru kireälle.'
+      : 'Salpa kääntyi kiinni, mutta anturi ei näe ankkuria. Tarkista lukitus itse ennen kuin päästät irti.', ok ? 'ok' : 'virhe');
+    $('latausVaroitus').hidden = true;
+  } else if (v.komento === 'KULMAT' && $('lataus').open) {
+    latausNayta('alku', v.teksti, v.ok === false ? 'virhe' : 'ok');
+  }
+}
+// Laitteen oma jäljellä oleva aika tarkentaa laskuria
+function latausTila(jaljella) {
+  if (latausVaihe === 'auki' && jaljella > 0) latausLaskuri(jaljella);
+}
+function naytaSaadot() {
+  $('saatoLukko').textContent = saadot.lukko == null ? '–' : saadot.lukko + '°';
+  $('saatoAuki').textContent = saadot.auki == null ? '–' : saadot.auki + '°';
+}
+$('avaaLataus').onclick = () => {
+  if (!as.pin) { avaaAsetukset(); ilmoita('Aseta ensin laukaisukoodi.'); return; }
+  const l = as.laite || {};
+  saadot = { lukko: l.lukko ?? null, auki: l.auki ?? null };
+  naytaSaadot();
+  if (latausVaihe === 'alku') latausNayta('alku');
+  $('lataus').showModal();
+};
+$('latausAvaa').onclick = () => {
+  if (as.laite && as.laite.ankkuri && !confirm('Ankkuri on paikallaan ja lähtee ulos, kun salpa avataan. Avataanko?')) return;
+  if (!laheta(`LATAA ${as.pin}`)) { latausNayta('alku', 'Ei yhteyttä. Komentoa ei lähetetty.', 'virhe'); return; }
+  latausNayta('odottaa', 'Avataan salpaa…');
+};
+$('latausLukitse').onclick = () => {
+  if (laheta('LUKITSE')) latausNaytaLukitaan('Lukitaan… Pidä ankkuri pohjassa.');
+  else $('latausTulos').textContent = 'Ei yhteyttä. Pidä ankkuri pohjassa, laite lukitsee itse.';
+};
+$('latausSulje').onclick = () => $('lataus').close();
+document.querySelectorAll('[data-saato]').forEach((b) => {
+  b.onclick = () => {
+    const n = b.dataset.saato;
+    if (saadot[n] == null) { latausNayta('alku', 'Laite ei ole vielä kertonut kulmia. Paina ensin Päivitä tila.', 'virhe'); return; }
+    saadot[n] = Math.max(0, Math.min(180, saadot[n] + +b.dataset.d));
+    naytaSaadot();
+  };
+});
+$('saatoTallenna').onclick = () => {
+  if (saadot.lukko == null || saadot.auki == null) return;
+  if (laheta(`KULMAT ${saadot.lukko} ${saadot.auki}`)) $('latausTulos').textContent = 'Tallennetaan…';
 };
 
 // ---------------------------------------------------------------------

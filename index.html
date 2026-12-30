@@ -91,7 +91,7 @@
   .seuranta button { background: none; border-radius: 9px; padding: 9px 0; font-weight: 600; font-size: 14px; color: var(--himmea); }
   .seuranta button[aria-pressed="true"] { background: var(--keltainen); color: #1a1405; }
   .seuranta button:active { transform: scale(.97); }
-  .toissijaiset { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+  .toissijaiset { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
   .toissijaiset button { background: var(--tausta); border: 1px solid var(--reuna); border-radius: 12px; padding: 10px 4px;
     font-size: 14px; font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .toissijaiset svg { width: 22px; height: 22px; }
@@ -116,6 +116,24 @@
   .dialogi-napit { display: flex; gap: 8px; padding: 12px 18px 18px; }
   .dialogi-napit button { flex: 1; padding: 13px; border-radius: 12px; font-weight: 700; background: var(--tausta); border: 1px solid var(--reuna); }
   .dialogi-napit .ensisijainen { background: var(--vihrea); color: #08140d; border-color: var(--vihrea); }
+
+  /* Ankkurin lataus */
+  .lataus-luku { font-size: 72px; font-weight: 800; line-height: 1; text-align: center; margin: 14px 0 4px; color: var(--keltainen);
+    font-variant-numeric: tabular-nums; }
+  .lataus-tulos { font-size: 20px; font-weight: 700; margin: 12px 0; color: var(--teksti); }
+  .lataus-tulos.ok { color: var(--vihrea); } .lataus-tulos.virhe { color: var(--punainen); }
+  .lataus-ohje { margin: 10px 0; padding-left: 22px; } .lataus-ohje li { margin: 6px 0; }
+  .lataus-nappi { width: 100%; min-height: 60px; border-radius: 14px; font-size: 18px; font-weight: 800; margin: 8px 0;
+    background: var(--keltainen); color: #1a1405; }
+  .lataus-nappi.lukko { background: var(--vihrea); color: #08140d; }
+  .lataus-nappi:disabled { opacity: .5; }
+  .saato { margin: 12px 0; border-top: 1px solid var(--reuna); padding-top: 10px; }
+  .saato summary { padding: 8px 0; color: var(--himmea); font-weight: 600; cursor: pointer; }
+  .saato-rivi { display: grid; grid-template-columns: 1fr 56px 56px 56px; gap: 8px; align-items: center; margin: 8px 0; }
+  .saato-rivi b { text-align: center; font-size: 18px; }
+  .saato-rivi button, .saato-tallenna { min-height: 46px; border-radius: 10px; background: var(--tausta); border: 1px solid var(--reuna); font-weight: 700; }
+  .saato-tallenna { width: 100%; }
+  [hidden] { display: none !important; }
 
   .ilmoitus { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 68px); transform: translate(-50%, -20px);
     z-index: 30; background: var(--paneeli); border: 1px solid var(--reuna); border-radius: 12px; padding: 10px 16px;
@@ -200,6 +218,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
         Lukitse
       </button>
+      <button id="avaaLataus">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><path d="M12 7.5V21M5 13a7 7 0 0 0 14 0M8 11h8"/></svg>
+        Lataa
+      </button>
     </div>
 
     <div class="vastaus" id="vastaus" aria-live="polite"></div>
@@ -238,8 +260,39 @@
   </form>
 </dialog>
 
+<dialog id="lataus" aria-labelledby="latausOtsikko">
+  <div class="dialogi-sisus">
+    <h2 id="latausOtsikko">Ankkurin lataus</h2>
+    <div id="latausAlku">
+      <p id="latausVaroitus" class="lataus-tulos virhe" hidden>Ankkuri on paikallaan. Avaus laukaisee sen!</p>
+      <ol class="lataus-ohje">
+        <li>Suuntaa nokka poispäin itsestäsi, muista ihmisistä ja koirasta.</li>
+        <li>Paina <b>Avaa salpa</b>.</li>
+        <li>Paina ankkuri pohjaan ja pidä sitä siinä.</li>
+        <li>Paina <b>Lukitse nyt</b>. Päästä irti vasta, kun laite vahvistaa lukituksen.</li>
+        <li>Kelaa naru kireälle ruuvista.</li>
+      </ol>
+      <button type="button" class="lataus-nappi" id="latausAvaa">Avaa salpa</button>
+    </div>
+    <div id="latausAuki" hidden>
+      <div class="lataus-luku" id="latausLuku" aria-live="off">30</div>
+      <p style="text-align:center">Paina ankkuri pohjaan ja pidä sitä siinä. Salpa lukittuu itse, kun aika loppuu.</p>
+      <button type="button" class="lataus-nappi lukko" id="latausLukitse">Lukitse nyt</button>
+    </div>
+    <p class="lataus-tulos" id="latausTulos" aria-live="assertive"></p>
+    <details class="saato" id="saato">
+      <summary>Säädä salvan kulmia</summary>
+      <p>Jos salpa jää vajaaksi, suurenna lukkoa. Jos servo surisee lukittuna, pienennä sitä. Muuta 5° kerrallaan, jousi irti.</p>
+      <div class="saato-rivi"><span>Lukko</span><button type="button" data-saato="lukko" data-d="-5" aria-label="Pienennä lukkokulmaa">−5</button><b id="saatoLukko">–</b><button type="button" data-saato="lukko" data-d="5" aria-label="Suurenna lukkokulmaa">+5</button></div>
+      <div class="saato-rivi"><span>Auki</span><button type="button" data-saato="auki" data-d="-5" aria-label="Pienennä avauskulmaa">−5</button><b id="saatoAuki">–</b><button type="button" data-saato="auki" data-d="5" aria-label="Suurenna avauskulmaa">+5</button></div>
+      <button type="button" class="saato-tallenna" id="saatoTallenna">Tallenna laitteeseen</button>
+    </details>
+  </div>
+  <div class="dialogi-napit"><button type="button" id="latausSulje">Sulje</button></div>
+</dialog>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
-<script src="sovellus.js"></script>
+<script src="sovellus.js?v=20261230"></script>
 </body>
 </html>
