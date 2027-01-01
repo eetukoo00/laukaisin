@@ -19,9 +19,8 @@ const OLETUS = {
   seurantaS: 0,        // laitteen ilmoittama seurantaväli (s), 0 = pois
 };
 
-// MML:n avoimen rajapinnan avain. Käytetään, jos asetuksiin ei ole syötetty omaa.
-const MML_OLETUSAVAIN = 'f440b8d3-c050-4c6a-af63-9fba81d15545';
-const mmlAvain = () => as.mmlAvain || MML_OLETUSAVAIN;
+// MML:n avoimen rajapinnan avain syötetään asetuksiin. Avainta ei kirjoiteta koodiin, koska repo on julkinen.
+const mmlAvain = () => as.mmlAvain;
 
 // Demotila: osoitteen perään ?demo. Simuloitu laite, mitään ei lähetetä.
 const DEMO = new URLSearchParams(location.search).has('demo');
