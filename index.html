@@ -239,7 +239,7 @@
 
       <h3>Laite</h3>
       <div class="rivi">
-        <label>Laite-ID<input name="laiteId" placeholder="hukka" autocomplete="off" spellcheck="false"></label>
+        <label>Laite-ID<input name="laiteId" placeholder="laitteen tunnus" autocomplete="off" spellcheck="false"></label>
         <label>Laukaisukoodi<input name="pin" inputmode="numeric" placeholder="esim. 1234" autocomplete="off"></label>
       </div>
 
@@ -249,9 +249,9 @@
 
       <h3>Nettiyhteys (MQTT)</h3>
       <label>Palvelin<input name="mqttOsoite" placeholder="p8ada172.aka.eu-central-1.emqxsl.com" autocomplete="off" spellcheck="false"></label>
-      <label>Käyttäjä<input name="mqttKayttaja" placeholder="laukaisin-sovellus" autocomplete="off" spellcheck="false"></label>
+      <label>Käyttäjä<input name="mqttKayttaja" placeholder="oma käyttäjätunnus" autocomplete="off" spellcheck="false"></label>
       <label>Salasana<input name="mqttSalasana" type="password" autocomplete="off"></label>
-      <p>Sovelluksen oma EMQX-tunnus (ei laitteen). Selain käyttää porttia 8084 (wss).</p>
+      <p>Oma henkilökohtainen tunnuksesi (ei laitteen). Se toimii vain omalla laitteellasi. Selain käyttää porttia 8084 (wss).</p>
     </div>
     <div class="dialogi-napit">
       <button value="peru" type="submit" formnovalidate>Peruuta</button>
@@ -293,6 +293,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
-<script src="sovellus.js?v=20261230b"></script>
+<script src="sovellus.js?v=20270101a"></script>
 </body>
 </html>

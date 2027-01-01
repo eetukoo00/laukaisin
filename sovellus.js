@@ -12,7 +12,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------------
 const OLETUS = {
   pin: '', mmlAvain: '',
-  mqttOsoite: 'p8ada172.aka.eu-central-1.emqxsl.com', mqttKayttaja: 'laukaisin-sovellus', mqttSalasana: '', laiteId: 'hukka',
+  mqttOsoite: 'p8ada172.aka.eu-central-1.emqxsl.com', mqttKayttaja: '', mqttSalasana: '', laiteId: '',   // ei yhteisiä oletustunnuksia: jokaisella omat
   kanava: 'netti', karttataso: 0,
   laite: null,         // viimeisin tunnettu laitteen tila {lat, lon, ...}
   reitti: [],          // laitteen kulkema reitti [[lat, lon, aika_ms], ...]
@@ -42,7 +42,7 @@ function tallennaAsetukset() {
 const as = lueAsetukset();
 // Vanhan (HiveMQ / vetoliina) version asetukset nykyisiin
 if (!DEMO && (as.laiteId === 'liina1' || /hivemq/i.test(as.mqttOsoite || ''))) {
-  as.laiteId = 'hukka'; as.mqttOsoite = OLETUS.mqttOsoite; as.mqttKayttaja = OLETUS.mqttKayttaja; as.mqttSalasana = '';
+  as.laiteId = ''; as.mqttOsoite = OLETUS.mqttOsoite; as.mqttKayttaja = ''; as.mqttSalasana = '';
 }
 
 // ---------------------------------------------------------------------
@@ -251,6 +251,9 @@ let mqttAsiakas = null;
 let laiteVerkossa = null;     // true / false / null (ei tiedossa)
 let odottava = null;          // { komento, ajastin }
 
+// Laite-ID päätyy MQTT-aiheeseen: jokerimerkit (+ #) ja kauttaviiva eivät kelpaa
+const idKelpaa = (id) => /^[A-Za-z0-9_-]{1,64}$/.test(id || '');
+const asetuksetValmiit = () => idKelpaa(as.laiteId) && !!as.mqttKayttaja && !!as.mqttSalasana;
 const aihe = (osa) => `laukaisin/${as.laiteId}/${osa}`;
 
 function asetaYhteys(valo, teksti) {
@@ -285,6 +288,7 @@ paivitaDemoNappi();
 
 function paivitaYhteysTeksti() {
   if (!mqttAsiakas) { asetaYhteys('virhe', 'Nettiyhteyttä ei ole asetettu'); return; }
+  if (laiteVerkossa === 'estetty') { asetaYhteys('virhe', 'Ei oikeutta tähän laitteeseen'); return; }
   if (!mqttAsiakas.connected) { asetaYhteys('odottaa', 'Yhdistetään palvelimeen…'); return; }
   const paiv = as.laite?.aika ? ' · ' + suhteellinenAika(as.laite.aika) : '';
   if (laiteVerkossa === 'gps') asetaYhteys('odottaa', 'Laite hakee GPS-sijaintia…');
@@ -303,7 +307,7 @@ function yhdistaMqtt() {
     kasitteleTila({ aika: new Date().toISOString() });
     return;
   }
-  if (!as.mqttOsoite) { paivitaYhteysTeksti(); return; }
+  if (!as.mqttOsoite || !asetuksetValmiit()) { paivitaYhteysTeksti(); return; }
 
   const osoite = as.mqttOsoite.includes('://') ? as.mqttOsoite : `wss://${as.mqttOsoite}:8084/mqtt`;
   mqttAsiakas = mqtt.connect(osoite, {
@@ -317,7 +321,15 @@ function yhdistaMqtt() {
   paivitaYhteysTeksti();
 
   mqttAsiakas.on('connect', () => {
-    mqttAsiakas.subscribe(aihe('tila'), { qos: 1 });
+    const asiakas = mqttAsiakas;
+    asiakas.subscribe(aihe('tila'), { qos: 1 }, (virhe, luvat) => {
+      if (asiakas !== mqttAsiakas) return;
+      if (virhe || (luvat || []).some((l) => l.qos >= 128)) {
+        asiakas.end(true);
+        laiteVerkossa = 'estetty'; paivitaYhteysTeksti();
+        vastaus('Tunnuksella ei ole oikeutta tähän laitteeseen. Tarkista laite-ID ja käyttäjä.', 'virhe');
+      }
+    });
     paivitaYhteysTeksti();
   });
   mqttAsiakas.on('reconnect', paivitaYhteysTeksti);
@@ -403,13 +415,15 @@ function demoKomento(komento) {
   }
   if (nimi === 'LATAA') {
     if (k.slice(5).trim() !== as.pin) return vastaa('Väärä koodi.', 800);
-    demoLataus = setTimeout(() => demoKomento('LUKITSE'), 31000);
+    demoLataus = setTimeout(() => demoKomento(`LUKITSE ${as.pin}`), 31000);
     return vastaa('Salpa auki 30 s. Paina ankkuri pohjaan.', 1000, { ankkuri: false });
   }
   if (nimi === 'KULMAT') {
-    const [, a, b] = k.split(' ');
+    const [, a, b, koodi] = k.split(' ');
+    if (koodi !== as.pin) return vastaa('Väärä koodi.', 800);
     return vastaa(`Tallennettu: lukko ${a}, auki ${b}`, 800, { lukko: +a, auki: +b });
   }
+  if (nimi === 'LUKITSE' && k.slice(7).trim() !== as.pin) return vastaa('Väärä koodi.', 800);
   if (nimi === 'LUKITSE') clearTimeout(demoLataus);
   if (nimi === 'LUKITSE') return vastaa('Lukittu. Ankkuri paikallaan.', 1800, { ankkuri: true });
   if (nimi === 'TILA') {
@@ -460,6 +474,11 @@ function lahetaNetti(komento) {
 function laheta(komento) {
   return lahetaNetti(komento);
 }
+// Salpaa liikuttavat tai säätävät komennot: laukaisukoodi viimeisenä. Laite tarkistaa koodin.
+function lahetaKoodilla(komento) {
+  if (!as.pin) { avaaAsetukset(); ilmoita('Aseta ensin laukaisukoodi.'); return false; }
+  return laheta(`${komento} ${as.pin}`);
+}
 
 function naytaSeuranta(s) {
   as.seurantaS = +s || 0;
@@ -478,7 +497,7 @@ document.querySelectorAll('[data-seuranta]').forEach((b) => {
 $('paivitaSijainti').onclick = () => laheta('SIJAINTI');
 $('paivitaTila').onclick = () => laheta('TILA');
 $('lukitse').onclick = () => {
-  if (confirm('Lukitse salpa? Laita ankkuri paikalleen ensin.')) laheta('LUKITSE');
+  if (confirm('Lukitse salpa? Laita ankkuri paikalleen ensin.')) lahetaKoodilla('LUKITSE');
 };
 
 // ---------------------------------------------------------------------
@@ -524,6 +543,10 @@ function latausVastaus(v) {
     if (ok) { latausNayta('auki'); latausLaskuri(LATAUS_S); }
     else latausNayta('alku', v.teksti, 'virhe');
   } else if (v.komento === 'LUKITSE' && (latausVaihe === 'auki' || latausVaihe === 'lukitaan')) {
+    if (/Väärä koodi/i.test(v.teksti || '')) {     // salpa ei liikkunut, laitteen oma ajastin lukitsee
+      latausNayta('auki', 'Laite hylkäsi koodin, salpa on yhä auki. Pidä ankkuri pohjassa, laite lukitsee itse.', 'virhe');
+      return;
+    }
     const ok = v.ok != null ? v.ok : true;
     latausNayta('alku', ok ? 'Lukittu, ankkuri paikallaan. Päästä irti varovasti ja kelaa naru kireälle.'
       : 'Salpa kääntyi kiinni, mutta anturi ei näe ankkuria. Tarkista lukitus itse ennen kuin päästät irti.', ok ? 'ok' : 'virhe');
@@ -554,7 +577,7 @@ $('latausAvaa').onclick = () => {
   latausNayta('odottaa', 'Avataan salpaa…');
 };
 $('latausLukitse').onclick = () => {
-  if (laheta('LUKITSE')) latausNaytaLukitaan('Lukitaan… Pidä ankkuri pohjassa.');
+  if (lahetaKoodilla('LUKITSE')) latausNaytaLukitaan('Lukitaan… Pidä ankkuri pohjassa.');
   else $('latausTulos').textContent = 'Ei yhteyttä. Pidä ankkuri pohjassa, laite lukitsee itse.';
 };
 $('latausSulje').onclick = () => $('lataus').close();
@@ -568,7 +591,7 @@ document.querySelectorAll('[data-saato]').forEach((b) => {
 });
 $('saatoTallenna').onclick = () => {
   if (saadot.lukko == null || saadot.auki == null) return;
-  if (laheta(`KULMAT ${saadot.lukko} ${saadot.auki}`)) $('latausTulos').textContent = 'Tallennetaan…';
+  if (lahetaKoodilla(`KULMAT ${saadot.lukko} ${saadot.auki}`)) $('latausTulos').textContent = 'Tallennetaan…';
 };
 
 // ---------------------------------------------------------------------
@@ -644,11 +667,11 @@ $('asetuksetNappi').onclick = avaaAsetukset;
 $('asetukset').addEventListener('close', () => {
   if ($('asetukset').returnValue !== 'tallenna') return;
   const f = $('asetusLomake');
+  const uusiId = f.elements.laiteId.value.trim();
+  if (uusiId && !idKelpaa(uusiId)) { ilmoita('Laite-ID:ssä saa olla vain kirjaimia a–z, numeroita, - ja _. Ei tallennettu.'); return; }
   const vanha = { ...as };
   KENTAT.forEach((k) => { as[k] = f.elements[k].value.trim(); });
-  if (!as.laiteId) as.laiteId = 'hukka';
   if (!as.mqttOsoite) as.mqttOsoite = OLETUS.mqttOsoite;
-  if (!as.mqttKayttaja) as.mqttKayttaja = OLETUS.mqttKayttaja;
   tallennaAsetukset();
   if (vanha.mmlAvain !== as.mmlAvain) asetaPohjataso();
   if (['mqttOsoite', 'mqttKayttaja', 'mqttSalasana', 'laiteId'].some((k) => vanha[k] !== as[k])) yhdistaMqtt();
@@ -667,4 +690,4 @@ window.addEventListener('hashchange', lueSijaintiOsoitteesta);
 aloitaOmaSijainti();
 yhdistaMqtt();
 if (DEMO) ilmoita('Demotila: laite on simuloitu. Laukaisukoodi 1234.');
-else if (!as.mqttSalasana || !as.pin) setTimeout(avaaAsetukset, 400);
+else if (!asetuksetValmiit() || !as.pin) setTimeout(avaaAsetukset, 400);
