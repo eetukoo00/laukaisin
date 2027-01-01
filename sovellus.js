@@ -345,7 +345,7 @@ function yhdistaMqtt() {
     let m; try { m = JSON.parse(teksti); } catch { return; }
     if (m.tyyppi === 'tila') {
       if (!m.online) { laiteVerkossa = false; paivitaYhteysTeksti(); return; }
-      if (laiteVerkossa !== 'gps') laiteVerkossa = true;
+      laiteVerkossa = true;                            // tilaviesti tulee vain yhteyden ollessa auki: GPS-haku on ohi
       if (m.seuranta_s != null) naytaSeuranta(m.seuranta_s);
       kasitteleTila({
         akku: m.akku >= 0 ? m.akku : null, usb: !!m.usb, lataus: !!m.lataa,
@@ -364,6 +364,7 @@ function yhdistaMqtt() {
         vastaus(m.viesti);
         return;
       }
+      laiteVerkossa = true; paivitaYhteysTeksti();     // myös "Paikkaa ei saatu": laite on palannut verkkoon
       kasitteleVastaus({ komento: m.komento, teksti: m.viesti, ok: m.ok });
     } else if (m.tyyppi === 'sijainti') {
       laiteVerkossa = true;
@@ -462,6 +463,7 @@ function lahetaNetti(komento) {
     komento: nimi,
     ajastin: setTimeout(() => {
       odottava = null;
+      if (laiteVerkossa === 'gps') { laiteVerkossa = false; paivitaYhteysTeksti(); }
       if (latausVaihe === 'odottaa') latausNayta('alku', 'Laite ei vastannut. Tarkista salvan asento ennen kuin jatkat.', 'virhe');
       vastaus('Laite ei vastannut. Se voi olla katveessa tai sammuksissa – komento ei jää jonoon.', 'virhe');
     }, odotusS * 1000),
